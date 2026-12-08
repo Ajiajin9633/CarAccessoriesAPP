@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { PosView } from './components/PosView';
@@ -6,16 +6,41 @@ import { ProductMasterView } from './components/ProductMasterView';
 import { CarWashMasterView } from './components/CarWashMasterView';
 import { StaffMasterView } from './components/StaffMasterView';
 import { InventoryView } from './components/InventoryView';
+import { PurchasesVendorsView } from './components/PurchasesVendorsView';
 import { ReportsView } from './components/ReportsView';
+import { SettingsView } from './components/SettingsView';
 import { LoginModal } from './components/LoginModal';
 import { BillInvoiceModal } from './components/BillInvoiceModal';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { UserSession, Bill } from './types';
+import { SESSION_EXPIRED_EVENT } from './services/api';
+import { shopSettings } from './services/shopSettings';
 
 export const App: React.FC = () => {
   const [session, setSession] = useState<UserSession | null>(null);
   const [currentTab, setCurrentTab] = useState<string>('sales');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [activeInvoice, setActiveInvoice] = useState<Bill | null>(null);
+  const [activeInvoice, setActiveInvoice] = useState<{
+    bill: Bill;
+    justCreated: boolean;
+  } | null>(null);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  // Bumped when a bill is cancelled/returned/paid so the Reports screen reloads
+  const [reportsVersion, setReportsVersion] = useState(0);
+
+  const saveSession = (s: UserSession) => {
+    setSession(s);
+    localStorage.setItem('autogear_session', JSON.stringify(s));
+  };
+
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem('autogear_session');
+    localStorage.removeItem('autogear_token');
+    setActiveInvoice(null);
+    setShowChangePassword(false);
+    setSession(null);
+  }, []);
 
   // Check saved session
   useEffect(() => {
@@ -28,16 +53,26 @@ export const App: React.FC = () => {
       } catch {
         localStorage.removeItem('autogear_session');
       }
-    } else {
-      // Default initial session for quick demo if desired or prompt login
-      // We will default to showing the login modal or auto-login with default admin if token exists
     }
   }, []);
 
+  // Server rejected the login (expired or signed out elsewhere): back to the login screen
+  useEffect(() => {
+    const onExpired = () => {
+      setLoginNotice('Your sign-in has expired. Please sign in again.');
+      handleLogout();
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, [handleLogout]);
+
+  // Shop details for the invoice and default GST
+  useEffect(() => {
+    if (session && !session.mustChangePassword) shopSettings.refresh();
+  }, [session]);
+
   const applyRoleRedirection = (role: string) => {
-    if (role === 'Staff') {
-      setCurrentTab('sales');
-    } else if (role === 'Manager') {
+    if (role === 'Manager') {
       setCurrentTab('products');
     } else {
       setCurrentTab('sales');
@@ -45,27 +80,43 @@ export const App: React.FC = () => {
   };
 
   const handleLoginSuccess = (newSession: UserSession) => {
-    setSession(newSession);
-    localStorage.setItem('autogear_session', JSON.stringify(newSession));
+    setLoginNotice(null);
+    saveSession(newSession);
     applyRoleRedirection(newSession.role);
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('autogear_session');
-    localStorage.removeItem('autogear_token');
-    setSession(null);
+  const handlePasswordChanged = () => {
+    setShowChangePassword(false);
+    if (session?.mustChangePassword) {
+      saveSession({ ...session, mustChangePassword: false });
+    }
   };
+
+  // The old "Wash Slots" screen now lives inside Car Wash & Slots
+  const tab = currentTab === 'slots' ? 'carwash' : currentTab;
 
   return (
     <div className="app-container">
       {/* Login Screen Modal if unauthenticated */}
-      {!session && <LoginModal onLoginSuccess={handleLoginSuccess} />}
+      {!session && (
+        <LoginModal onLoginSuccess={handleLoginSuccess} notice={loginNotice} />
+      )}
 
-      {session && (
+      {/* Temporary / old password: must choose a new one before using the app */}
+      {session?.mustChangePassword && (
+        <ChangePasswordModal
+          forced
+          userName={session.fullName}
+          onDone={handlePasswordChanged}
+          onLogout={handleLogout}
+        />
+      )}
+
+      {session && !session.mustChangePassword && (
         <>
           {/* Left Navigation Sidebar */}
           <Sidebar
-            currentTab={currentTab}
+            currentTab={tab}
             onTabChange={setCurrentTab}
             userRole={session.role}
           />
@@ -78,28 +129,45 @@ export const App: React.FC = () => {
               onSearchChange={setSearchQuery}
               user={session}
               onLogout={handleLogout}
+              onChangePassword={() => setShowChangePassword(true)}
             />
 
             {/* Dynamic Content Area */}
             <main className="content-area">
-              {currentTab === 'sales' && (
+              {tab === 'sales' && (
                 <PosView
                   searchQuery={searchQuery}
-                  onBillGenerated={(bill) => setActiveInvoice(bill)}
+                  onBillGenerated={(bill) =>
+                    setActiveInvoice({ bill, justCreated: true })
+                  }
                   currentUser={session}
                 />
               )}
 
-              {currentTab === 'products' && <ProductMasterView />}
+              {tab === 'products' && <ProductMasterView />}
 
-              {currentTab === 'carwash' && <CarWashMasterView />}
+              {tab === 'carwash' && <CarWashMasterView />}
 
-              {currentTab === 'inventory' && <InventoryView />}
+              {tab === 'inventory' && <InventoryView />}
 
-              {currentTab === 'staff' && <StaffMasterView />}
+              {tab === 'purchases' && <PurchasesVendorsView />}
 
-              {currentTab === 'reports' && (
-                <ReportsView onViewInvoice={(bill) => setActiveInvoice(bill)} />
+              {tab === 'staff' && <StaffMasterView />}
+
+              {tab === 'reports' && (
+                <ReportsView
+                  key={reportsVersion}
+                  onViewInvoice={(bill) =>
+                    setActiveInvoice({ bill, justCreated: false })
+                  }
+                />
+              )}
+
+              {tab === 'settings' && (
+                <SettingsView
+                  userRole={session.role}
+                  onChangePassword={() => setShowChangePassword(true)}
+                />
               )}
             </main>
           </div>
@@ -107,8 +175,22 @@ export const App: React.FC = () => {
           {/* Printable Invoice Modal */}
           {activeInvoice && (
             <BillInvoiceModal
-              bill={activeInvoice}
+              bill={activeInvoice.bill}
+              justCreated={activeInvoice.justCreated}
+              userRole={session.role}
+              onBillUpdated={(bill) => {
+                setActiveInvoice({ bill, justCreated: false });
+                setReportsVersion((v) => v + 1);
+              }}
               onClose={() => setActiveInvoice(null)}
+            />
+          )}
+
+          {showChangePassword && (
+            <ChangePasswordModal
+              userName={session.fullName}
+              onDone={handlePasswordChanged}
+              onCancel={() => setShowChangePassword(false)}
             />
           )}
         </>

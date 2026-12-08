@@ -3,7 +3,6 @@ import {
   Plus,
   Trash2,
   Sparkles,
-  LayoutGrid,
   Flame,
   Cpu,
   Armchair,
@@ -22,6 +21,10 @@ import {
   Search,
   Printer,
   WifiOff,
+  Clock,
+  AlertTriangle,
+  AlertOctagon,
+  Camera,
 } from 'lucide-react';
 import {
   Product,
@@ -29,16 +32,22 @@ import {
   CartItem,
   Bill,
   CustomerLookupResult,
+  SlotAvailability,
 } from '../types';
 import {
   productsApi,
   carWashApi,
   billingApi,
   customersApi,
+  serviceSlotsApi,
+  getFullImageUrl,
+  ApiError,
 } from '../services/api';
 import { offlineSync, SyncState } from '../services/offlineSync';
+import { shopSettings } from '../services/shopSettings';
+import { cartGuard } from '../services/cartGuard';
 import { getProductVisual } from '../assets/productImages';
-import { SilverLuxuryCar } from '../assets/carGraphics';
+import { ProductGalleryModal } from './ProductGalleryModal';
 
 interface PosViewProps {
   searchQuery: string;
@@ -58,13 +67,26 @@ export const PosView: React.FC<PosViewProps> = ({
 }) => {
   const [products, setProducts] = useState<Product[]>([]);
   const [washServices, setWashServices] = useState<CarWashService[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [selectedCategory, setSelectedCategory] = useState<string>('Most Used');
   const [loading, setLoading] = useState(true);
+  const [galleryProduct, setGalleryProduct] = useState<Product | null>(null);
 
   // Cart State - Initially clean & empty
   const [cart, setCart] = useState<CartItem[]>([]);
   const [discountPercent, setDiscountPercent] = useState<number>(0);
-  const gstPercent = 18;
+  // Default GST comes from Settings (Admin can change it)
+  const [shop, setShop] = useState(shopSettings.get());
+  useEffect(() => shopSettings.subscribe(setShop), []);
+  const gstPercent = Number(shop.defaultGstPercentage ?? 18);
+  // Optional: money taken now when the customer pays part or pays later. Blank = paid in full.
+  const [amountReceived, setAmountReceived] = useState<string>('');
+  // Short message shown next to the cart instead of a pop-up
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(null), 5000);
+    return () => clearTimeout(t);
+  }, [notice]);
   const [paymentMode, setPaymentMode] = useState<
     'Cash' | 'UPI' | 'Card' | 'Online'
   >('Cash');
@@ -78,16 +100,69 @@ export const PosView: React.FC<PosViewProps> = ({
     useState<CustomerLookupResult | null>(null);
   const [lookingUpCustomer, setLookingUpCustomer] = useState(false);
 
+  // Service Slot Selection State
+  const [selectedSlotId, setSelectedSlotId] = useState<number | null>(null);
+  const [selectedSlotName, setSelectedSlotName] = useState<string | null>(null);
+  const [serviceBookingDate, setServiceBookingDate] = useState<string>(
+    new Date().toISOString().slice(0, 10),
+  );
+  const [availableSlots, setAvailableSlots] = useState<SlotAvailability[]>([]);
+  const [loadingSlots, setLoadingSlots] = useState(false);
+
   // Billing Loading
   const [generatingBill, setGeneratingBill] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [syncState, setSyncState] = useState<SyncState>(offlineSync.getState());
+
+  const hasWashService = cart.some(
+    (item) => item.itemType === 'CarWash' || item.carWashServiceId != null,
+  );
 
   useEffect(() => {
     loadCatalog();
     const unsub = offlineSync.subscribe((s) => setSyncState(s));
     return unsub;
   }, []);
+
+  // Let the top bar warn before logging out with an unbilled cart
+  useEffect(() => {
+    cartGuard.setCount(cart.reduce((n, i) => n + i.quantity, 0));
+  }, [cart]);
+  useEffect(() => () => cartGuard.setCount(0), []);
+
+  useEffect(() => {
+    if (hasWashService) {
+      loadSlotAvailability(serviceBookingDate);
+    }
+  }, [hasWashService, serviceBookingDate]);
+
+  const loadSlotAvailability = async (date: string) => {
+    try {
+      setLoadingSlots(true);
+      const slotsData = await serviceSlotsApi.getAvailability(date);
+      setAvailableSlots(slotsData);
+      if (!selectedSlotId) {
+        const firstAvail = slotsData.find((s) => s.availableCount > 0);
+        if (firstAvail) {
+          setSelectedSlotId(firstAvail.id);
+          setSelectedSlotName(firstAvail.slotName);
+        }
+      } else {
+        const current = slotsData.find((s) => s.id === selectedSlotId);
+        if (current && current.availableCount <= 0) {
+          const alt = slotsData.find((s) => s.availableCount > 0);
+          if (alt) {
+            setSelectedSlotId(alt.id);
+            setSelectedSlotName(alt.slotName);
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('Could not load slots availability:', e);
+    } finally {
+      setLoadingSlots(false);
+    }
+  };
 
   const loadCatalog = async () => {
     try {
@@ -145,14 +220,27 @@ export const PosView: React.FC<PosViewProps> = ({
     }
   };
 
-  // Add Product to Cart
+  // Add Product to Cart with strict stock enforcement
   const addProductToCart = (p: Product) => {
+    if (p.stockQuantity <= 0) {
+      setNotice(`'${p.name}' is out of stock, so it can't be added.`);
+      return;
+    }
+
+    const existing = cart.find((item) => item.productId === p.id);
+    if (existing && existing.quantity >= p.stockQuantity) {
+      setNotice(
+        `Only ${p.stockQuantity} of '${p.name}' in stock. All of them are already in this bill.`,
+      );
+      return;
+    }
+
     setCart((prev) => {
-      const existing = prev.find((item) => item.productId === p.id);
-      if (existing) {
+      const current = prev.find((item) => item.productId === p.id);
+      if (current) {
         return prev.map((item) =>
           item.productId === p.id
-            ? { ...item, quantity: item.quantity + 1 }
+            ? { ...item, quantity: Math.min(item.quantity + 1, p.stockQuantity) }
             : item,
         );
       }
@@ -165,6 +253,7 @@ export const PosView: React.FC<PosViewProps> = ({
           unitPrice: p.price,
           quantity: 1,
           category: p.category,
+          imageUrl: p.imageUrl,
         },
       ];
     });
@@ -196,15 +285,23 @@ export const PosView: React.FC<PosViewProps> = ({
   };
 
   const updateQuantity = (index: number, delta: number) => {
-    setCart((prev) => {
-      const updated = [...prev];
-      const newQty = updated[index].quantity + delta;
-      if (newQty <= 0) {
-        return updated.filter((_, i) => i !== index);
+    const item = cart[index];
+    if (!item) return;
+    const newQty = item.quantity + delta;
+
+    if (delta > 0 && item.productId && item.itemType !== 'CarWash') {
+      const prod = products.find((p) => p.id === item.productId);
+      if (prod && newQty > prod.stockQuantity) {
+        setNotice(`Only ${prod.stockQuantity} of '${item.name}' in stock.`);
+        return;
       }
-      updated[index] = { ...updated[index], quantity: newQty };
-      return updated;
-    });
+    }
+
+    setCart((prev) =>
+      newQty <= 0
+        ? prev.filter((_, i) => i !== index)
+        : prev.map((it, i) => (i === index ? { ...it, quantity: newQty } : it)),
+    );
   };
 
   const removeItem = (index: number) => {
@@ -213,6 +310,9 @@ export const PosView: React.FC<PosViewProps> = ({
 
   const clearCart = () => {
     setCart([]);
+    setSelectedSlotId(null);
+    setSelectedSlotName(null);
+    setAmountReceived('');
   };
 
   // Calculations
@@ -225,16 +325,75 @@ export const PosView: React.FC<PosViewProps> = ({
   const gstAmount = Math.round(amountAfterDiscount * (gstPercent / 100));
   const totalAmount = amountAfterDiscount + gstAmount;
 
+  // Real-time stock audit of cart against live inventory
+  const cartStockAnalysis = cart.map((item) => {
+    if (!item.productId || item.itemType === 'CarWash') {
+      return {
+        item,
+        isOutOfStock: false,
+        isOverLimit: false,
+        availableStock: 999,
+        deficit: false,
+        errorMsg: '',
+      };
+    }
+    const liveProd = products.find((p) => p.id === item.productId);
+    const available = liveProd ? liveProd.stockQuantity : 0;
+    const isOut = !liveProd || liveProd.stockQuantity <= 0;
+    const isOver = liveProd ? item.quantity > liveProd.stockQuantity : true;
+    let errorMsg = '';
+    if (isOut) {
+      errorMsg = `'${item.name}' is Out of Stock (0 units remaining).`;
+    } else if (isOver) {
+      errorMsg = `'${item.name}' exceeds available stock (${item.quantity} in cart, only ${available} available).`;
+    }
+    return {
+      item,
+      liveProd,
+      isOutOfStock: isOut,
+      isOverLimit: isOver,
+      availableStock: available,
+      deficit: isOut || isOver,
+      errorMsg,
+    };
+  });
+
+  const stockDeficitItems = cartStockAnalysis.filter((x) => x.deficit);
+  const hasStockDeficit = stockDeficitItems.length > 0;
+
+  // What still has to be done before the bill can be made (shown under the button instead of a pop-up)
+  const phoneDigits = customerPhone.replace(/\D/g, '');
+  const phoneMissing = phoneDigits.length < 10;
+  const nameMissing = !customerName.trim();
+  const slotsAllFull =
+    availableSlots.length > 0 && availableSlots.every((s) => s.availableCount <= 0);
+  const slotMissing = hasWashService && !selectedSlotId;
+  const amountPaidNow =
+    amountReceived.trim() === '' ? undefined : Math.max(0, Number(amountReceived) || 0);
+  const isPartPayment = amountPaidNow !== undefined && amountPaidNow < totalAmount;
+  const balanceDue = isPartPayment ? totalAmount - (amountPaidNow ?? 0) : 0;
+
+  const blockReason: string | null =
+    cart.length === 0
+      ? 'Add at least one item or service to start a bill.'
+      : hasStockDeficit
+        ? 'Some items are out of stock. Remove them or lower the quantity.'
+        : phoneMissing
+          ? "Enter the customer's 10-digit mobile number."
+          : nameMissing
+            ? "Enter the customer's name."
+            : slotMissing
+              ? slotsAllFull
+                ? 'All wash slots are full on this date. Pick another date.'
+                : availableSlots.length === 0
+                  ? 'No wash slots are set up for this date. Pick another date.'
+                  : 'Choose a wash time slot.'
+              : null;
+  const showFieldErrors = cart.length > 0;
+
   // Generate Bill
   const handleGenerateBill = async () => {
-    if (cart.length === 0) {
-      alert('Current bill is empty. Please add items or services.');
-      return;
-    }
-    if (!customerPhone || !customerName) {
-      alert('Please enter customer phone and name.');
-      return;
-    }
+    if (blockReason) return;
 
     try {
       setGeneratingBill(true);
@@ -250,6 +409,15 @@ export const PosView: React.FC<PosViewProps> = ({
         discountPercentage: discountPercent,
         gstPercentage: gstPercent,
         paymentMode,
+        serviceSlotId: hasWashService
+          ? (selectedSlotId ?? undefined)
+          : undefined,
+        serviceSlotName: hasWashService
+          ? (selectedSlotName ?? undefined)
+          : undefined,
+        serviceBookingDate: hasWashService ? serviceBookingDate : undefined,
+        // Only sent for part payment / pay later; leaving it out means paid in full
+        amountPaid: isPartPayment ? amountPaidNow : undefined,
         items: cart.map((c) => ({
           productId: c.productId,
           carWashServiceId: c.carWashServiceId,
@@ -264,12 +432,17 @@ export const PosView: React.FC<PosViewProps> = ({
       if (offlineSync.isOnline()) {
         try {
           generatedBill = await billingApi.createBill(payload);
-        } catch (netErr: any) {
-          console.warn(
-            'Network bill creation failed, saving offline bill:',
-            netErr,
-          );
-          generatedBill = offlineSync.saveOfflineBill(payload);
+        } catch (apiErr: any) {
+          // Server can't be reached (stopped, restarting, cable out...): keep the sale by
+          // saving it on this PC. It uploads automatically when the server is back.
+          if (apiErr instanceof ApiError && apiErr.isNetworkError) {
+            console.warn('Server unreachable, saving bill offline:', apiErr);
+            generatedBill = offlineSync.saveOfflineBill(payload);
+            offlineSync.checkConnectivity();
+          } else {
+            // The server answered with a reason (e.g. stock ran out, slot just filled up)
+            throw apiErr;
+          }
         }
       } else {
         generatedBill = offlineSync.saveOfflineBill(payload);
@@ -277,9 +450,10 @@ export const PosView: React.FC<PosViewProps> = ({
 
       loadCatalog();
       setCart([]);
+      setAmountReceived('');
       onBillGenerated(generatedBill);
     } catch (err: any) {
-      setErrorMsg(err.message || 'Failed to generate bill.');
+      setErrorMsg(err.message || 'The bill could not be made. Please try again.');
     } finally {
       setGeneratingBill(false);
     }
@@ -307,6 +481,17 @@ export const PosView: React.FC<PosViewProps> = ({
 
     if (!matchesSearch) return false;
 
+    const isUsedCar =
+      p.itemType === 'UsedCar' ||
+      p.category.toLowerCase() === 'used cars';
+
+    if (selectedCategory === 'Used Cars') {
+      return isUsedCar;
+    }
+
+    // Isolate Used Cars to their dedicated tab so they do not clutter accessories
+    if (isUsedCar) return false;
+
     if (selectedCategory === 'All') return true;
 
     if (selectedCategory === 'Most Used') {
@@ -315,10 +500,18 @@ export const PosView: React.FC<PosViewProps> = ({
     }
 
     if (selectedCategory === 'Car Wash') return false;
+
+    if (selectedCategory === 'Others') {
+      const standard = ['electronics', 'interior', 'exterior', 'used cars'];
+      return !standard.includes(p.category.toLowerCase());
+    }
+
     return p.category.toLowerCase() === selectedCategory.toLowerCase();
   });
 
   const filteredWash = washServices.filter((w) => {
+    if (selectedCategory === 'Used Cars') return false;
+
     const matchesSearch =
       searchQuery === '' ||
       w.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -339,11 +532,11 @@ export const PosView: React.FC<PosViewProps> = ({
   });
 
   const categories = [
-    { id: 'All', label: 'All', icon: LayoutGrid },
     { id: 'Most Used', label: 'Most Used', icon: Flame },
     { id: 'Electronics', label: 'Electronics', icon: Cpu },
     { id: 'Interior', label: 'Interior', icon: Armchair },
-    { id: 'Exterior', label: 'Exterior', icon: Car },
+    { id: 'Exterior', label: 'Exterior', icon: Sparkles },
+    { id: 'Used Cars', label: 'Used Cars', icon: Car },
     { id: 'Car Wash', label: 'Car Wash', icon: Droplet },
     { id: 'Others', label: 'Others', icon: MoreHorizontal },
   ];
@@ -352,26 +545,27 @@ export const PosView: React.FC<PosViewProps> = ({
     <div className="pos-layout">
       {/* Central Catalog & Banner Pane */}
       <div className="pos-products-pane">
-        {/* Luxury Hero Banner */}
-        <div className="hero-banner">
-          <div className="hero-content">
-            <h1 className="hero-headline">
-              Drive Better. <br />
-              Ride in <span className="style-cursive">Style.</span>
-            </h1>
-            <p className="hero-subtext">
-              Premium Car Accessories &bull; Car Wash &bull; Detailing
-            </p>
-            <div className="hero-dots-indicator">
-              <span className="hero-dot active" />
-              <span className="hero-dot" />
-              <span className="hero-dot" />
-            </div>
-          </div>
-
-          <div className="hero-car-graphic">
-            <SilverLuxuryCar width={300} height={115} />
-          </div>
+        {/* Slim shop strip (the big advertising banner was removed to give products more room) */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '8px 14px',
+            background: '#ffffff',
+            border: '1px solid #e2e8f0',
+            borderRadius: 12,
+            fontSize: '0.82rem',
+            color: '#475569',
+          }}
+        >
+          <span>
+            <strong style={{ color: '#0f172a' }}>{shop.shopName}</strong>
+            {shop.tagline ? ` · ${shop.tagline}` : ''}
+          </span>
+          <span>
+            New bill &bull; {currentUser?.fullName || 'Staff'}
+          </span>
         </div>
 
         {/* Offline Notice Banner */}
@@ -380,30 +574,42 @@ export const PosView: React.FC<PosViewProps> = ({
             <WifiOff size={15} style={{ color: '#ea580c', flexShrink: 0 }} />
             <span>
               <strong>Offline Billing Mode Active:</strong> You can continue
-              generating and printing bills. Transactions are safely stored
-              locally in offline storage and will synchronize to Microsoft SQL
-              Server automatically when the connection is restored.
+              making and printing bills. They are saved on this PC and will
+              upload automatically when the server is back.
             </span>
           </div>
         )}
 
-        {/* Category Pills */}
-        <div className="category-filter-bar">
-          {categories.map((c) => {
-            const Icon = c.icon;
-            const isActive = selectedCategory === c.id;
-            return (
-              <button
-                key={c.id}
-                type="button"
-                className={`cat-pill ${isActive ? 'active' : ''}`}
-                onClick={() => setSelectedCategory(c.id)}
-              >
-                <Icon size={14} />
-                <span>{c.label}</span>
-              </button>
-            );
-          })}
+        {/* Category Filter Capsule Bar & Total Items Count */}
+        <div className="pos-category-nav-section">
+          <div className="category-filter-bar">
+            {categories.map((c) => {
+              const Icon = c.icon;
+              const isActive = selectedCategory === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  className={`cat-pill ${isActive ? 'active' : ''}`}
+                  onClick={() => setSelectedCategory(c.id)}
+                >
+                  <Icon size={14} />
+                  <span>{c.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="category-count-badge">
+            <span>
+              {filteredProducts.length +
+                (selectedCategory === 'Most Used' ||
+                selectedCategory === 'Car Wash'
+                  ? filteredWash.length
+                  : 0)}{' '}
+              items available
+            </span>
+          </div>
         </div>
 
         {/* Catalog Grid */}
@@ -413,32 +619,91 @@ export const PosView: React.FC<PosViewProps> = ({
           </div>
         ) : (
           <div className="products-grid">
-            {filteredProducts.map((p) => (
-              <div key={`prod-${p.id}`} className="product-card">
-                <div className="product-image-container">
-                  <span className="product-type-badge">{p.category}</span>
-                  {getProductVisual(p.name, p.category, 105)}
-                </div>
+            {filteredProducts.map((p) => {
+              const isOut = p.stockQuantity <= 0;
+              const isLow =
+                !isOut &&
+                p.stockQuantity <=
+                  ((p as any).minStockAlert || (p as any).minAlertStock || 3);
 
-                <div className="product-title" title={p.name}>
-                  {p.name}
-                </div>
+              return (
+                <div
+                  key={`prod-${p.id}`}
+                  className={`product-card ${isOut ? 'is-out-of-stock' : ''}`}
+                >
+                  <div className="product-image-container">
+                    <span
+                      className={`product-type-badge ${p.itemType === 'UsedCar' ? 'car-badge' : ''}`}
+                    >
+                      {p.itemType === 'UsedCar' ? '🚗 Showroom Car' : p.category}
+                    </span>
+                    {isOut ? (
+                      <span className="product-stock-tag out">
+                        Out of Stock (0)
+                      </span>
+                    ) : isLow ? (
+                      <span className="product-stock-tag low">
+                        Low Stock ({p.stockQuantity} left)
+                      </span>
+                    ) : (
+                      <span className="product-stock-tag ok">
+                        Stock: {p.stockQuantity}
+                      </span>
+                    )}
 
-                <div className="product-card-footer">
-                  <div className="product-price">
-                    ₹ {p.price.toLocaleString('en-IN')}
+                    {p.imageUrl ? (
+                      <img
+                        src={getFullImageUrl(p.imageUrl)}
+                        alt={p.name}
+                        className="product-card-img"
+                        onClick={() => setGalleryProduct(p)}
+                        title="Click to view full photo gallery"
+                      />
+                    ) : (
+                      getProductVisual(p.name, p.category, 105)
+                    )}
+
+                    {p.imageUrls && p.imageUrls.length > 1 && (
+                      <button
+                        type="button"
+                        className="product-card-gallery-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setGalleryProduct(p);
+                        }}
+                        title={`View all ${p.imageUrls.length} photos`}
+                      >
+                        <Camera size={11} />
+                        <span>{p.imageUrls.length}</span>
+                      </button>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    className="add-cart-btn"
-                    title="Add to Current Bill"
-                    onClick={() => addProductToCart(p)}
-                  >
-                    <Plus size={16} />
-                  </button>
+
+                  <div className="product-title" title={p.name}>
+                    {p.name}
+                  </div>
+
+                  <div className="product-card-footer">
+                    <div className="product-price">
+                      ₹ {p.price.toLocaleString('en-IN')}
+                    </div>
+                    <button
+                      type="button"
+                      className={`add-cart-btn ${isOut ? 'disabled' : ''}`}
+                      disabled={isOut}
+                      title={
+                        isOut
+                          ? 'Out of Stock (0 Available) - Cannot Add'
+                          : 'Add to Current Bill'
+                      }
+                      onClick={() => addProductToCart(p)}
+                    >
+                      <Plus size={16} />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
 
             {(selectedCategory === 'Most Used' ||
               selectedCategory === 'Car Wash') &&
@@ -548,58 +813,96 @@ export const PosView: React.FC<PosViewProps> = ({
               </div>
             </div>
           ) : (
-            cart.map((item, index) => (
-              <div
-                key={`${item.itemType}-${item.productId || item.carWashServiceId}-${index}`}
-                className="cart-item-row"
-              >
-                <div className="cart-item-thumb">
-                  {item.itemType === 'CarWash'
-                    ? '✨'
-                    : getProductVisual(item.name, item.category || '', 28)}
-                </div>
+            cart.map((item, index) => {
+              const analysis = cartStockAnalysis[index];
+              const isOverStock =
+                analysis &&
+                analysis.liveProd &&
+                item.quantity >= analysis.availableStock;
 
-                <div className="cart-item-details">
-                  <div className="cart-item-name" title={item.name}>
-                    {item.name}
-                  </div>
-                  <div className="cart-item-price-unit">
-                    ₹ {item.unitPrice.toLocaleString('en-IN')}
-                  </div>
-                </div>
-
-                <div className="qty-stepper">
-                  <button
-                    type="button"
-                    className="qty-btn"
-                    onClick={() => updateQuantity(index, -1)}
-                  >
-                    -
-                  </button>
-                  <span className="qty-count">{item.quantity}</span>
-                  <button
-                    type="button"
-                    className="qty-btn"
-                    onClick={() => updateQuantity(index, 1)}
-                  >
-                    +
-                  </button>
-                </div>
-
-                <div className="cart-item-line-total">
-                  ₹ {(item.unitPrice * item.quantity).toLocaleString('en-IN')}
-                </div>
-
-                <button
-                  type="button"
-                  className="remove-item-btn"
-                  onClick={() => removeItem(index)}
-                  title="Remove"
+              return (
+                <div
+                  key={`${item.itemType}-${item.productId || item.carWashServiceId}-${index}`}
+                  className={`cart-item-row ${analysis?.deficit ? 'has-stock-error' : ''}`}
                 >
-                  <X size={14} />
-                </button>
-              </div>
-            ))
+                  <div className="cart-item-thumb">
+                    {item.itemType === 'CarWash' ? (
+                      '✨'
+                    ) : item.imageUrl ? (
+                      <img
+                        src={item.imageUrl}
+                        alt={item.name}
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          objectFit: 'cover',
+                          borderRadius: 4,
+                        }}
+                      />
+                    ) : (
+                      getProductVisual(item.name, item.category || '', 28)
+                    )}
+                  </div>
+
+                  <div className="cart-item-details">
+                    <div className="cart-item-name" title={item.name}>
+                      {item.name}
+                    </div>
+                    <div className="cart-item-price-unit">
+                      ₹ {item.unitPrice.toLocaleString('en-IN')}
+                    </div>
+                    {analysis?.isOutOfStock && (
+                      <span className="cart-stock-error-badge">
+                        <AlertOctagon size={11} /> Out of Stock (0 Available)
+                      </span>
+                    )}
+                    {!analysis?.isOutOfStock && analysis?.isOverLimit && (
+                      <span className="cart-stock-error-badge">
+                        <AlertTriangle size={11} /> Only{' '}
+                        {analysis.availableStock} in stock
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="qty-stepper">
+                    <button
+                      type="button"
+                      className="qty-btn"
+                      onClick={() => updateQuantity(index, -1)}
+                    >
+                      -
+                    </button>
+                    <span className="qty-count">{item.quantity}</span>
+                    <button
+                      type="button"
+                      className="qty-btn"
+                      disabled={isOverStock}
+                      title={
+                        isOverStock
+                          ? `Max available stock reached (${analysis.availableStock})`
+                          : 'Increase quantity'
+                      }
+                      onClick={() => updateQuantity(index, 1)}
+                    >
+                      +
+                    </button>
+                  </div>
+
+                  <div className="cart-item-line-total">
+                    ₹ {(item.unitPrice * item.quantity).toLocaleString('en-IN')}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="remove-item-btn"
+                    onClick={() => removeItem(index)}
+                    title="Remove"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              );
+            })
           )}
         </div>
 
@@ -674,6 +977,38 @@ export const PosView: React.FC<PosViewProps> = ({
             </div>
           )}
 
+          {notice && (
+            <div
+              role="status"
+              style={{
+                background: '#fffbeb',
+                border: '1px solid #fcd34d',
+                color: '#92400e',
+                padding: '6px 10px',
+                borderRadius: 6,
+                fontSize: '0.75rem',
+                display: 'flex',
+                justifyContent: 'space-between',
+                gap: 8,
+              }}
+            >
+              <span>{notice}</span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  cursor: 'pointer',
+                  color: '#92400e',
+                }}
+                aria-label="Dismiss"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
+
           {/* Customer Lookup & Recognition Block */}
           <div
             style={{
@@ -698,8 +1033,11 @@ export const PosView: React.FC<PosViewProps> = ({
                   fontSize: '0.8rem',
                   fontWeight: 700,
                   fontFamily: 'monospace',
+                  borderColor:
+                    showFieldErrors && phoneMissing ? '#f87171' : undefined,
                 }}
-                placeholder="Enter Customer Mobile (10 Digits)"
+                inputMode="numeric"
+                placeholder="Customer mobile (10 digits)"
                 value={customerPhone}
                 onChange={(e) => handlePhoneChange(e.target.value)}
               />
@@ -810,8 +1148,10 @@ export const PosView: React.FC<PosViewProps> = ({
                     width: '100%',
                     paddingLeft: 24,
                     fontSize: '0.78rem',
+                    borderColor:
+                      showFieldErrors && nameMissing ? '#f87171' : undefined,
                   }}
-                  placeholder="Customer Name"
+                  placeholder="Customer name"
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
                 />
@@ -877,6 +1217,117 @@ export const PosView: React.FC<PosViewProps> = ({
             </div>
           </div>
 
+          {/* Car Wash Service Slot & Bay Capacity Scheduler (Shown when wash services are in cart) */}
+          {hasWashService && (
+            <div className="pos-slot-scheduler-box">
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: 8,
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: '0.78rem',
+                    fontWeight: 800,
+                    color: '#0f172a',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <Clock size={14} style={{ color: '#2563eb' }} />
+                  <span>Wash Bay Slot &amp; Capacity</span>
+                </span>
+                <input
+                  type="date"
+                  value={serviceBookingDate}
+                  onChange={(e) => setServiceBookingDate(e.target.value)}
+                  className="pos-slot-date-picker"
+                />
+              </div>
+
+              {loadingSlots ? (
+                <div
+                  style={{
+                    fontSize: '0.72rem',
+                    color: '#64748b',
+                    padding: '8px 0',
+                    textAlign: 'center',
+                  }}
+                >
+                  Checking bay capacity...
+                </div>
+              ) : availableSlots.length === 0 ? (
+                <div
+                  style={{
+                    fontSize: '0.72rem',
+                    color: '#ea580c',
+                    padding: '8px 0',
+                    textAlign: 'center',
+                  }}
+                >
+                  No operational slots configured for this date.
+                </div>
+              ) : (
+                <div className="pos-slot-grid">
+                  {availableSlots.map((slot) => {
+                    const isSelected = selectedSlotId === slot.id;
+                    const isFull = slot.availableCount <= 0;
+
+                    return (
+                      <button
+                        key={slot.id}
+                        type="button"
+                        disabled={isFull}
+                        className={`pos-slot-pill ${isSelected ? 'selected' : ''} ${isFull ? 'full' : ''}`}
+                        onClick={() => {
+                          setSelectedSlotId(slot.id);
+                          setSelectedSlotName(slot.slotName);
+                        }}
+                        title={
+                          isFull
+                            ? 'All bays full for this slot interval'
+                            : `Bay Capacity: ${slot.bookedCount} booked of ${slot.capacity}`
+                        }
+                      >
+                        <span className="pos-slot-time">
+                          {slot.startTime} - {slot.endTime}
+                        </span>
+                        <span
+                          className={`pos-slot-cap ${isFull ? 'full' : isSelected ? 'selected' : ''}`}
+                        >
+                          {isFull ? 'FULL' : `${slot.availableCount} bays`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {selectedSlotId && (
+                <div
+                  style={{
+                    fontSize: '0.72rem',
+                    color: '#15803d',
+                    fontWeight: 700,
+                    marginTop: 6,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                >
+                  <CheckCircle size={12} />
+                  <span>
+                    Scheduled: {selectedSlotName} ({serviceBookingDate})
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Payment Method Pills */}
           <div className="payment-modes-bar">
             {(['Cash', 'UPI', 'Card', 'Online'] as const).map((mode) => {
@@ -905,18 +1356,125 @@ export const PosView: React.FC<PosViewProps> = ({
             })}
           </div>
 
+          {/* Part payment / pay later (optional) */}
+          {cart.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: '0.75rem',
+                color: '#475569',
+              }}
+            >
+              <label htmlFor="amount-received" style={{ whiteSpace: 'nowrap' }}>
+                Amount received now
+              </label>
+              <input
+                id="amount-received"
+                type="number"
+                min="0"
+                className="pos-input"
+                style={{ width: 110, padding: '4px 8px', fontSize: '0.78rem' }}
+                placeholder="Full amount"
+                value={amountReceived}
+                onChange={(e) => setAmountReceived(e.target.value)}
+              />
+              {isPartPayment ? (
+                <span style={{ color: '#b45309', fontWeight: 700 }}>
+                  {amountPaidNow === 0 ? 'Pay later' : 'Balance due'}: ₹{' '}
+                  {balanceDue.toLocaleString('en-IN')}
+                </span>
+              ) : (
+                <span style={{ color: '#94a3b8' }}>
+                  Leave blank if paid in full
+                </span>
+              )}
+            </div>
+          )}
+
+                    {/* Stock Deficit Warning Banner */}
+          {hasStockDeficit && (
+            <div className="cart-stock-warning-banner">
+              <AlertOctagon
+                size={18}
+                style={{ color: '#dc2626', flexShrink: 0, marginTop: 1 }}
+              />
+              <div style={{ flex: 1 }}>
+                <div
+                  style={{
+                    fontWeight: 800,
+                    color: '#991b1b',
+                    fontSize: '0.78rem',
+                  }}
+                >
+                  Billing Blocked: Stock Deficit
+                </div>
+                <div
+                  style={{
+                    color: '#b91c1c',
+                    fontSize: '0.72rem',
+                    marginTop: 2,
+                    lineHeight: 1.3,
+                  }}
+                >
+                  {stockDeficitItems.map((s, idx) => (
+                    <div key={idx}>&bull; {s.errorMsg}</div>
+                  ))}
+                </div>
+                <div
+                  style={{
+                    color: '#7f1d1d',
+                    fontSize: '0.7rem',
+                    marginTop: 3,
+                    fontStyle: 'italic',
+                  }}
+                >
+                  Please remove or adjust quantities to proceed with billing.
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Generate Bill CTA */}
           <button
             type="button"
-            className="generate-bill-btn"
-            disabled={generatingBill || cart.length === 0}
+            className={`generate-bill-btn ${hasStockDeficit ? 'blocked' : ''}`}
+            disabled={generatingBill || !!blockReason}
             onClick={handleGenerateBill}
+            title={blockReason || 'Make the bill and open the invoice to print'}
           >
             <Printer size={18} />
-            <span>{generatingBill ? 'Generating...' : 'Generate Bill →'}</span>
+            <span>
+              {generatingBill
+                ? 'Generating...'
+                : hasStockDeficit
+                  ? 'Billing Blocked (Stock Deficit)'
+                  : 'Generate Bill →'}
+            </span>
           </button>
+
+          {/* Tells the user exactly what is missing instead of a pop-up */}
+          {blockReason && cart.length > 0 && !hasStockDeficit && (
+            <div
+              style={{
+                fontSize: '0.75rem',
+                color: '#b91c1c',
+                textAlign: 'center',
+                marginTop: -2,
+              }}
+            >
+              {blockReason}
+            </div>
+          )}
         </div>
       </div>
+
+      {/* Showroom Photo Gallery Lightbox */}
+      <ProductGalleryModal
+        product={galleryProduct}
+        onClose={() => setGalleryProduct(null)}
+      />
     </div>
   );
 };

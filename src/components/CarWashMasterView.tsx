@@ -1,9 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Sparkles, Clock, Edit2, Trash2 } from 'lucide-react';
+import { Plus, Sparkles, Clock, Edit2, Trash2, Droplet } from 'lucide-react';
 import { CarWashService } from '../types';
 import { carWashApi } from '../services/api';
+import { SlotMasterView } from './SlotMasterView';
 
 export const CarWashMasterView: React.FC = () => {
+  const [activeViewTab, setActiveViewTab] = useState<'services' | 'slots'>(
+    'services',
+  );
   const [services, setServices] = useState<CarWashService[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedVehicle, setSelectedVehicle] = useState<string>('All');
@@ -115,186 +119,224 @@ export const CarWashMasterView: React.FC = () => {
 
   return (
     <div className="master-page-container">
-      {/* Header */}
-      <div className="master-header">
-        <div className="master-title-group">
-          <h2>Car Wash &amp; Detailing Rate Master</h2>
-          <p>
-            Configure car wash packages and service rates based on Indian
-            vehicle segments (Hatchback, Sedan, SUV/MUV, Luxury).
-          </p>
-        </div>
+      {/* View Switcher Tabs */}
+      <div
+        style={{
+          display: 'flex',
+          gap: 10,
+          borderBottom: '1px solid #e2e8f0',
+          paddingBottom: 10,
+          marginBottom: 14,
+        }}
+      >
         <button
           type="button"
-          className="primary-action-btn"
-          onClick={openAddModal}
+          className={`cat-pill ${activeViewTab === 'services' ? 'active' : ''}`}
+          style={{ padding: '8px 18px', fontSize: '0.84rem', fontWeight: 700 }}
+          onClick={() => setActiveViewTab('services')}
         >
-          <Plus size={16} />
-          <span>Add Wash Service Rate</span>
+          <Droplet size={14} />
+          <span>Wash &amp; Spa Services Catalog</span>
+        </button>
+        <button
+          type="button"
+          className={`cat-pill ${activeViewTab === 'slots' ? 'active' : ''}`}
+          style={{ padding: '8px 18px', fontSize: '0.84rem', fontWeight: 700 }}
+          onClick={() => setActiveViewTab('slots')}
+        >
+          <Clock size={14} />
+          <span>Service Slots &amp; Bay Capacity Master</span>
         </button>
       </div>
 
-      {/* Vehicle Type Pills */}
-      <div style={{ display: 'flex', gap: 10 }}>
-        {['All', 'Hatchback', 'Sedan', 'SUV/MUV', 'Luxury'].map((v) => (
-          <button
-            key={v}
-            type="button"
-            className={`cat-pill ${selectedVehicle === v ? 'active' : ''}`}
-            onClick={() => setSelectedVehicle(v)}
-          >
-            <Sparkles size={14} />
-            <span>{v}</span>
-          </button>
-        ))}
-      </div>
-
-      {/* Service Grid Cards */}
-      {loading ? (
-        <div style={{ textAlign: 'center', padding: 40, color: '#94a3b8' }}>
-          Loading car wash masters...
-        </div>
+      {activeViewTab === 'slots' ? (
+        <SlotMasterView />
       ) : (
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-            gap: 16,
-            width: '100%',
-            boxSizing: 'border-box',
-          }}
-        >
-          {filtered.map((s) => (
+        <>
+          {/* Header */}
+          <div className="master-header">
+            <div className="master-title-group">
+              <h2>Car Wash &amp; Detailing Rate Master</h2>
+              <p>
+                Configure car wash packages and service rates based on Indian
+                vehicle segments (Hatchback, Sedan, SUV/MUV, Luxury).
+              </p>
+            </div>
+            <button
+              type="button"
+              className="primary-action-btn"
+              onClick={openAddModal}
+            >
+              <Plus size={16} />
+              <span>Add Wash Service Rate</span>
+            </button>
+          </div>
+
+          {/* Vehicle Type Pills */}
+          <div style={{ display: 'flex', gap: 10 }}>
+            {['All', 'Hatchback', 'Sedan', 'SUV/MUV', 'Luxury'].map((v) => (
+              <button
+                key={v}
+                type="button"
+                className={`cat-pill ${selectedVehicle === v ? 'active' : ''}`}
+                onClick={() => setSelectedVehicle(v)}
+              >
+                <Sparkles size={14} />
+                <span>{v}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Service Grid Cards */}
+          {loading ? (
+            <div style={{ textAlign: 'center', padding: 40, color: '#94a3b8' }}>
+              Loading car wash masters...
+            </div>
+          ) : (
             <div
-              key={s.id}
-              className="product-card"
               style={{
-                background: '#ffffff',
-                border: '1px solid #e2e8f0',
-                boxShadow: '0 4px 16px -2px rgba(15, 23, 42, 0.05)',
-                padding: '16px 18px',
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+                gap: 16,
+                width: '100%',
+                boxSizing: 'border-box',
               }}
             >
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'flex-start',
-                }}
-              >
-                <span
-                  className="cat-pill"
+              {filtered.map((s) => (
+                <div
+                  key={s.id}
+                  className="product-card"
                   style={{
-                    background: '#eff6ff',
-                    borderColor: '#bfdbfe',
-                    color: '#2563eb',
-                    padding: '3px 10px',
-                    fontSize: '0.74rem',
-                    fontWeight: 700,
+                    background: '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    boxShadow: '0 4px 16px -2px rgba(15, 23, 42, 0.05)',
+                    padding: '16px 18px',
                   }}
                 >
-                  {s.vehicleType}
-                </span>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="secondary-btn"
-                    style={{ padding: '5px 7px', fontSize: '0.72rem' }}
-                    onClick={() => openEditModal(s)}
-                    title="Edit Service"
-                  >
-                    <Edit2 size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary-btn"
+                  <div
                     style={{
-                      padding: '5px 7px',
-                      fontSize: '0.72rem',
-                      color: '#ef4444',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'flex-start',
                     }}
-                    onClick={() => handleDelete(s.id)}
-                    title="Delete Service"
                   >
-                    <Trash2 size={13} />
-                  </button>
+                    <span
+                      className="cat-pill"
+                      style={{
+                        background: '#eff6ff',
+                        borderColor: '#bfdbfe',
+                        color: '#2563eb',
+                        padding: '3px 10px',
+                        fontSize: '0.74rem',
+                        fontWeight: 700,
+                      }}
+                    >
+                      {s.vehicleType}
+                    </span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        style={{ padding: '5px 7px', fontSize: '0.72rem' }}
+                        onClick={() => openEditModal(s)}
+                        title="Edit Service"
+                      >
+                        <Edit2 size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        style={{
+                          padding: '5px 7px',
+                          fontSize: '0.72rem',
+                          color: '#ef4444',
+                        }}
+                        onClick={() => handleDelete(s.id)}
+                        title="Delete Service"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      fontSize: '1rem',
+                      fontWeight: 800,
+                      color: '#0f172a',
+                      marginTop: 8,
+                      letterSpacing: '-0.01em',
+                    }}
+                  >
+                    {s.name}
+                  </div>
+
+                  <p
+                    style={{
+                      fontSize: '0.8rem',
+                      color: '#64748b',
+                      minHeight: 40,
+                      lineHeight: 1.45,
+                      marginTop: 4,
+                    }}
+                  >
+                    {s.description || 'Complete car detailing service package.'}
+                  </p>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontSize: '0.76rem',
+                      color: '#059669',
+                      fontWeight: 600,
+                      margin: '8px 0',
+                    }}
+                  >
+                    <Clock size={14} />
+                    <span>
+                      Approx. {s.estimatedDurationMinutes} mins duration
+                    </span>
+                  </div>
+
+                  <div
+                    className="product-card-footer"
+                    style={{
+                      borderTop: '1px solid #f1f5f9',
+                      paddingTop: 12,
+                      marginTop: 6,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: '0.76rem',
+                        color: '#64748b',
+                        fontWeight: 600,
+                      }}
+                    >
+                      Service Rate:
+                    </span>
+                    <span
+                      className="product-price"
+                      style={{
+                        color: '#0f172a',
+                        fontFamily: 'JetBrains Mono',
+                        fontWeight: 800,
+                        fontSize: '1.05rem',
+                      }}
+                    >
+                      ₹ {s.price.toLocaleString('en-IN')}
+                    </span>
+                  </div>
                 </div>
-              </div>
-
-              <div
-                style={{
-                  fontSize: '1rem',
-                  fontWeight: 800,
-                  color: '#0f172a',
-                  marginTop: 8,
-                  letterSpacing: '-0.01em',
-                }}
-              >
-                {s.name}
-              </div>
-
-              <p
-                style={{
-                  fontSize: '0.8rem',
-                  color: '#64748b',
-                  minHeight: 40,
-                  lineHeight: 1.45,
-                  marginTop: 4,
-                }}
-              >
-                {s.description || 'Complete car detailing service package.'}
-              </p>
-
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  fontSize: '0.76rem',
-                  color: '#059669',
-                  fontWeight: 600,
-                  margin: '8px 0',
-                }}
-              >
-                <Clock size={14} />
-                <span>Approx. {s.estimatedDurationMinutes} mins duration</span>
-              </div>
-
-              <div
-                className="product-card-footer"
-                style={{
-                  borderTop: '1px solid #f1f5f9',
-                  paddingTop: 12,
-                  marginTop: 6,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <span
-                  style={{
-                    fontSize: '0.76rem',
-                    color: '#64748b',
-                    fontWeight: 600,
-                  }}
-                >
-                  Service Rate:
-                </span>
-                <span
-                  className="product-price"
-                  style={{
-                    color: '#0f172a',
-                    fontFamily: 'JetBrains Mono',
-                    fontWeight: 800,
-                    fontSize: '1.05rem',
-                  }}
-                >
-                  ₹ {s.price.toLocaleString('en-IN')}
-                </span>
-              </div>
+              ))}
             </div>
-          ))}
-        </div>
+          )}
+        </>
       )}
 
       {/* Add / Edit Wash Service Modal */}

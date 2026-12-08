@@ -6,6 +6,7 @@ import {
   Layers,
   PackageCheck,
   AlertTriangle,
+  AlertOctagon,
 } from 'lucide-react';
 import { Product } from '../types';
 import { inventoryApi } from '../services/api';
@@ -74,9 +75,11 @@ export const InventoryView: React.FC = () => {
       p.category.toLowerCase().includes(search.toLowerCase()),
   );
 
+  const outOfStockCount = inventory.filter((p) => p.stockQuantity <= 0).length;
   const lowStockCount = inventory.filter(
-    (p) => p.stockQuantity <= p.minStockAlert,
+    (p) => p.stockQuantity > 0 && p.stockQuantity <= p.minStockAlert,
   ).length;
+  const totalAlertCount = outOfStockCount + lowStockCount;
 
   return (
     <div className="master-page-container">
@@ -151,7 +154,7 @@ export const InventoryView: React.FC = () => {
           style={{
             background: '#ffffff',
             border:
-              lowStockCount > 0 ? '1px solid #fca5a5' : '1px solid #e2e8f0',
+              totalAlertCount > 0 ? '1px solid #fca5a5' : '1px solid #e2e8f0',
           }}
         >
           <div
@@ -161,22 +164,24 @@ export const InventoryView: React.FC = () => {
               alignItems: 'center',
             }}
           >
-            <span className="kpi-title">Low Stock Alerts</span>
+            <span className="kpi-title">Stock Deficit Alerts</span>
             <AlertTriangle
               size={18}
-              style={{ color: lowStockCount > 0 ? '#ef4444' : '#16a34a' }}
+              style={{ color: totalAlertCount > 0 ? '#ef4444' : '#16a34a' }}
             />
           </div>
           <span
             className="kpi-value"
-            style={{ color: lowStockCount > 0 ? '#ef4444' : '#16a34a' }}
+            style={{ color: totalAlertCount > 0 ? '#ef4444' : '#16a34a' }}
           >
-            {lowStockCount} Items
+            {totalAlertCount} Items
           </span>
           <span className="kpi-sub">
-            {lowStockCount > 0
-              ? 'Requires immediate restock'
-              : 'All items sufficiently stocked'}
+            {outOfStockCount > 0
+              ? `${outOfStockCount} Out of Stock • ${lowStockCount} Low Stock`
+              : lowStockCount > 0
+                ? `${lowStockCount} items near replenishment threshold`
+                : 'All inventory optimal'}
           </span>
         </div>
       </div>
@@ -236,7 +241,9 @@ export const InventoryView: React.FC = () => {
                 </tr>
               ) : (
                 filtered.map((item) => {
-                  const isLow = item.stockQuantity <= item.minStockAlert;
+                  const isOut = item.stockQuantity <= 0;
+                  const isLow =
+                    !isOut && item.stockQuantity <= item.minStockAlert;
                   return (
                     <tr key={item.id}>
                       <td>
@@ -258,10 +265,23 @@ export const InventoryView: React.FC = () => {
                               alignItems: 'center',
                               justifyContent: 'center',
                               flexShrink: 0,
+                              overflow: 'hidden',
                               boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
                             }}
                           >
-                            {getProductVisual(item.name, item.category, 34)}
+                            {item.imageUrl ? (
+                              <img
+                                src={item.imageUrl}
+                                alt={item.name}
+                                style={{
+                                  width: '100%',
+                                  height: '100%',
+                                  objectFit: 'cover',
+                                }}
+                              />
+                            ) : (
+                              getProductVisual(item.name, item.category, 34)
+                            )}
                           </div>
                           <div>
                             <div
@@ -314,7 +334,11 @@ export const InventoryView: React.FC = () => {
                         style={{
                           fontFamily: 'JetBrains Mono',
                           fontWeight: 800,
-                          color: isLow ? '#ef4444' : '#0f172a',
+                          color: isOut
+                            ? '#dc2626'
+                            : isLow
+                              ? '#d97706'
+                              : '#0f172a',
                         }}
                       >
                         {item.stockQuantity} units
@@ -323,18 +347,36 @@ export const InventoryView: React.FC = () => {
                         {item.minStockAlert} units
                       </td>
                       <td>
-                        {isLow ? (
+                        {isOut ? (
                           <span
                             className="role-tag"
                             style={{
-                              background: 'rgba(239, 68, 68, 0.1)',
-                              color: '#dc2626',
-                              border: '1px solid rgba(239, 68, 68, 0.25)',
+                              background: '#fee2e2',
+                              color: '#b91c1c',
+                              border: '1px solid #fca5a5',
                               display: 'inline-flex',
                               alignItems: 'center',
                               gap: 4,
                               fontSize: '0.72rem',
                               padding: '3px 8px',
+                              fontWeight: 700,
+                            }}
+                          >
+                            <AlertOctagon size={12} /> Out of Stock
+                          </span>
+                        ) : isLow ? (
+                          <span
+                            className="role-tag"
+                            style={{
+                              background: '#fef3c7',
+                              color: '#b45309',
+                              border: '1px solid #fde68a',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              fontSize: '0.72rem',
+                              padding: '3px 8px',
+                              fontWeight: 700,
                             }}
                           >
                             <AlertCircle size={12} /> Low Stock
@@ -351,6 +393,7 @@ export const InventoryView: React.FC = () => {
                               gap: 4,
                               fontSize: '0.72rem',
                               padding: '3px 8px',
+                              fontWeight: 600,
                             }}
                           >
                             Optimal

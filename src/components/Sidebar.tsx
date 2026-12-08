@@ -4,6 +4,7 @@ import {
   Tag,
   Droplet,
   Boxes,
+  Truck,
   Users,
   BarChart3,
   Settings,
@@ -34,8 +35,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       accessible: isManagerOrAdmin,
     },
     {
+      // Wash services and wash time slots are one screen with two tabs
       id: 'carwash',
-      label: 'Car Wash',
+      label: 'Car Wash & Slots',
       icon: Droplet,
       accessible: isManagerOrAdmin,
     },
@@ -43,6 +45,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'inventory',
       label: 'Inventory',
       icon: Boxes,
+      accessible: isManagerOrAdmin,
+    },
+    {
+      id: 'purchases',
+      label: 'Purchases',
+      icon: Truck,
       accessible: isManagerOrAdmin,
     },
     { id: 'staff', label: 'Staff Roles', icon: Users, accessible: isAdmin },

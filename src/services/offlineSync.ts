@@ -1,5 +1,5 @@
 import { Bill, BillItem, CarWashService, Product } from '../types';
-import { billingApi, productsApi, carWashApi } from './api';
+import { billingApi, productsApi, carWashApi, getApiHost } from './api';
 
 export interface CreateBillPayload {
   customerName: string;
@@ -22,6 +22,10 @@ export interface CreateBillPayload {
   }[];
   offlineBillNumber?: string;
   offlineCreatedAt?: string;
+  serviceSlotId?: number;
+  serviceSlotName?: string;
+  serviceBookingDate?: string;
+  amountPaid?: number;
 }
 
 export interface PendingOfflineBill {
@@ -109,8 +113,8 @@ class OfflineSyncService {
 
   public async checkConnectivity(): Promise<boolean> {
     try {
-      // Ping the lightweight products endpoint to verify API & SQL Server connectivity
-      const response = await fetch('http://localhost:5097/api/products', {
+      // Public health endpoint: answers without a login, so the indicator stays correct
+      const response = await fetch(`${getApiHost()}/api/health`, {
         method: 'GET',
         headers: { 'Cache-Control': 'no-cache' },
       });
@@ -185,6 +189,26 @@ class OfflineSyncService {
 
   // Generate Bill Offline and queue for background sync
   public saveOfflineBill(payload: CreateBillPayload): Bill {
+    // Validate local stock: prevent billing out-of-stock items
+    const cached = this.getCachedCatalog();
+    for (const it of payload.items) {
+      if (it.productId && it.itemType !== 'CarWash') {
+        const prod = cached.products.find((p) => p.id === it.productId);
+        if (prod) {
+          if (prod.stockQuantity <= 0) {
+            throw new Error(
+              `Cannot generate bill: '${it.itemName}' is out of stock (0 available).`,
+            );
+          }
+          if (prod.stockQuantity < it.quantity) {
+            throw new Error(
+              `Cannot generate bill: '${it.itemName}' has insufficient stock. Available: ${prod.stockQuantity}, Requested: ${it.quantity}.`,
+            );
+          }
+        }
+      }
+    }
+
     // Generate sequential offline bill number
     const seq =
       parseInt(localStorage.getItem(STORAGE_KEYS.OFFLINE_SEQ) || '100', 10) + 1;
@@ -219,6 +243,9 @@ class OfflineSyncService {
       customerAddress: payload.customerAddress?.trim(),
       staffName: payload.staffName || 'Staff',
       staffId: payload.staffId,
+      serviceSlotId: payload.serviceSlotId,
+      serviceSlotName: payload.serviceSlotName,
+      serviceBookingDate: payload.serviceBookingDate,
       subTotal,
       discountPercentage: payload.discountPercentage,
       discountAmount,
@@ -226,7 +253,16 @@ class OfflineSyncService {
       gstAmount,
       totalAmount,
       paymentMode: payload.paymentMode as any,
-      paymentStatus: 'Paid',
+      amountPaid:
+        payload.amountPaid !== undefined
+          ? Math.min(payload.amountPaid, totalAmount)
+          : totalAmount,
+      paymentStatus:
+        payload.amountPaid === undefined || payload.amountPaid >= totalAmount
+          ? 'Paid'
+          : payload.amountPaid > 0
+            ? 'PartlyPaid'
+            : 'Credit',
       notes: payload.notes
         ? `${payload.notes} (Generated Offline)`
         : '(Generated Offline)',
@@ -326,6 +362,10 @@ class OfflineSyncService {
           items: bill.payload.items,
           offlineBillNumber: bill.payload.offlineBillNumber,
           offlineCreatedAt: bill.payload.offlineCreatedAt,
+          serviceSlotId: bill.payload.serviceSlotId,
+          serviceSlotName: bill.payload.serviceSlotName,
+          serviceBookingDate: bill.payload.serviceBookingDate,
+          amountPaid: bill.payload.amountPaid,
         });
 
         syncedCount++;

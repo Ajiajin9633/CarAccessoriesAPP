@@ -1,29 +1,36 @@
 import React, { useState } from 'react';
-import { Lock, Phone, ArrowRight, ShieldCheck, UserCheck } from 'lucide-react';
-import { authApi } from '../services/api';
+import { Lock, Phone, ArrowRight, Server } from 'lucide-react';
+import { authApi, ApiError, getApiHost } from '../services/api';
 import { UserSession } from '../types';
+import { ServerAddressForm } from './SettingsView';
 
 interface LoginModalProps {
   onLoginSuccess: (session: UserSession) => void;
+  /** e.g. "Your sign-in has expired" */
+  notice?: string | null;
 }
 
-export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
+export const LoginModal: React.FC<LoginModalProps> = ({
+  onLoginSuccess,
+  notice,
+}) => {
   const [phoneNumber, setPhoneNumber] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showServer, setShowServer] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     if (!phoneNumber || !password) {
-      setError('Please enter both phone number and password.');
+      setError('Enter your phone number and password.');
       return;
     }
 
     try {
       setLoading(true);
-      const res = await authApi.login(phoneNumber.trim(), password.trim());
+      const res = await authApi.login(phoneNumber.trim(), password);
       if (res.success && res.token) {
         localStorage.setItem('autogear_token', res.token);
         const session: UserSession = {
@@ -31,26 +38,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
           fullName: res.fullName,
           phoneNumber: res.phoneNumber,
           role: res.role,
+          mustChangePassword: res.mustChangePassword === true,
         };
         onLoginSuccess(session);
       } else {
         setError(res.message || 'Login failed.');
       }
     } catch (err: any) {
-      setError(
-        err.message ||
-          'Unable to connect to CarAccessoriesAPI backend on port 5097.',
-      );
+      if (err instanceof ApiError && err.isNetworkError) {
+        setError(
+          `Can't reach the shop server at ${getApiHost()}. Check that the server PC is on, or change the server address below.`,
+        );
+        setShowServer(true);
+      } else {
+        setError(err.message || 'Sign-in failed. Please try again.');
+      }
     } finally {
       setLoading(false);
     }
-  };
-
-  // Quick helper to fill test accounts (Phone = Username, Name = Password as required)
-  const setQuickCreds = (phone: string, pass: string) => {
-    setPhoneNumber(phone);
-    setPassword(pass);
-    setError(null);
   };
 
   return (
@@ -111,10 +116,25 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                 Auto<span style={{ color: '#ef4444' }}>Gear</span> Login
               </h2>
               <p style={{ fontSize: '0.8rem', color: '#64748b', marginTop: 3 }}>
-                Luxury Automotive POS &amp; Masters System
+                Sign in to your shop
               </p>
             </div>
           </div>
+
+          {notice && !error && (
+            <div
+              style={{
+                background: '#fffbeb',
+                border: '1px solid #fcd34d',
+                color: '#92400e',
+                padding: '9px 12px',
+                borderRadius: 8,
+                fontSize: '0.8rem',
+              }}
+            >
+              {notice}
+            </div>
+          )}
 
           {error && (
             <div
@@ -142,7 +162,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                 style={{ display: 'flex', alignItems: 'center', gap: 6 }}
               >
                 <Phone size={13} color="#ef4444" />
-                <span>Phone Number (Username)</span>
+                <span>Phone number</span>
               </label>
               <input
                 type="text"
@@ -160,12 +180,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                 style={{ display: 'flex', alignItems: 'center', gap: 6 }}
               >
                 <Lock size={13} color="#ef4444" />
-                <span>Password (Staff Name)</span>
+                <span>Password</span>
               </label>
               <input
                 type="password"
                 className="form-input"
-                placeholder="Enter staff name (e.g. Ajin / Ramesh / Kiran)"
+                placeholder="Your password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
@@ -183,76 +203,42 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onLoginSuccess }) => {
                 marginTop: 6,
               }}
             >
-              {loading ? 'Authenticating...' : 'Sign In to AutoGear'}
+              {loading ? 'Signing in...' : 'Sign in'}
               <ArrowRight size={16} />
             </button>
           </form>
 
-          {/* Role Helper Demo Cards */}
-          <div
-            style={{
-              padding: '12px 14px',
-              background: '#f8fafc',
-              border: '1px solid #e2e8f0',
-              borderRadius: 12,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-            }}
-          >
-            <div
+          {/* Server address (needed when this PC is not the server) */}
+          <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: 12 }}>
+            <button
+              type="button"
+              onClick={() => setShowServer((v) => !v)}
               style={{
-                fontSize: '0.7rem',
-                textTransform: 'uppercase',
-                color: '#64748b',
-                fontWeight: 700,
-                letterSpacing: '0.04em',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                background: 'none',
+                border: 'none',
+                color: '#475569',
+                fontSize: '0.78rem',
+                cursor: 'pointer',
+                padding: 0,
               }}
             >
-              Quick Demo Accounts (Phone / Password):
-            </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                onClick={() => setQuickCreds('9876543210', 'Ajin')}
-                className="cat-pill"
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '5px 10px',
-                  background: '#ffffff',
-                }}
-              >
-                <ShieldCheck size={13} color="#ef4444" />
-                <span>Admin (Ajin)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setQuickCreds('9876543211', 'Ramesh')}
-                className="cat-pill"
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '5px 10px',
-                  background: '#ffffff',
-                }}
-              >
-                <UserCheck size={13} color="#d97706" />
-                <span>Manager (Ramesh)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setQuickCreds('9876543212', 'Kiran')}
-                className="cat-pill"
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '5px 10px',
-                  background: '#ffffff',
-                }}
-              >
-                <UserCheck size={13} color="#2563eb" />
-                <span>Staff POS (Kiran)</span>
-              </button>
-            </div>
+              <Server size={13} />
+              {showServer ? 'Hide server settings' : 'Server settings'}
+            </button>
+            {showServer && (
+              <div style={{ marginTop: 10 }}>
+                <ServerAddressForm onSaved={() => setError(null)} />
+              </div>
+            )}
           </div>
+
+          <p style={{ fontSize: '0.74rem', color: '#64748b', margin: 0 }}>
+            Forgot your password? Ask the shop owner (Admin) to set a temporary
+            one for you in Staff.
+          </p>
         </div>
       </div>
     </div>
